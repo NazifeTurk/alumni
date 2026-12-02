@@ -138,6 +138,9 @@ Stores registered graduates, administrative officers, faculty members, and stude
 | `Email` | `VARCHAR(150)` | ❌ No | — | **UNIQUE**, Max length 150 | Institutional or personal email |
 | `PasswordHash` | `VARCHAR(256)`| ❌ No | `''` | SHA256 Salted Hash | Salted security hash (`IU_ALUMNI_SALT_1453`) |
 | `Department` | `VARCHAR(150)`| ❌ No | `''` | Max length 150 | Faculty / Department of graduation |
+| `GitHubUsername` | `VARCHAR(100)`| ❌ No | `''` | Max length 100 | Linked GitHub handle for live REST API portfolio |
+| `PasswordResetToken` | `VARCHAR(128)`| ✅ Yes | `NULL` | 32-byte hex token | Single-use cryptographic password reset token |
+| `PasswordResetTokenExpiresAt` | `TIMESTAMPTZ` | ✅ Yes | `NULL` | UTC timestamp | Expiration timestamp (30 min window) for reset token |
 | `GraduationYear`| `INTEGER` | ❌ No | — | `> 1900` | Graduation cohort year (e.g., 2026) |
 | `Role` | `VARCHAR(50)` | ❌ No | `'alumni'` | `'admin'`, `'alumni'`, `'student'`, `'faculty'` | Authorization and RBAC role |
 | `CreatedAt` | `TIMESTAMPTZ` | ❌ No | `CURRENT_TIMESTAMP` | UTC timestamp | Record creation timestamp |

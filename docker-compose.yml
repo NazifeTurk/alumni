@@ -10,6 +10,14 @@ services:
       - ASPNETCORE_ENVIRONMENT=${APP_ENV:-Development}
       - ASPNETCORE_URLS=http://+:8000
       - ConnectionStrings__DefaultConnection=Host=${DB_HOST:-db};Port=${DB_PORT:-5432};Database=${DB_NAME:-alumni_db};Username=${DB_USER:-alumni_user};Password=${DB_PASSWORD:-alumni_password}
+      - MAIL_PROVIDER=${MAIL_PROVIDER:-mailtrap}
+      - SMTP_HOST=${SMTP_HOST:-sandbox.smtp.mailtrap.io}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - MAIL_FROM_ADDRESS=${MAIL_FROM_ADDRESS:-noreply@alumni.iu.edu.tr}
+      - MAIL_FROM_NAME=${MAIL_FROM_NAME:-Istanbul Universitesi Mezun Agi}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
     volumes:
       - ./logs:/app/logs
     depends_on:

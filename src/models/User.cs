@@ -9,8 +9,14 @@ public class User
     public string Email { get; set; } = string.Empty;
     public int GraduationYear { get; set; }
     public string Role { get; set; } = "alumni"; // "alumni" | "admin" | "student" | "faculty"
+    [System.Text.Json.Serialization.JsonIgnore]
     public string PasswordHash { get; set; } = string.Empty;
     public string Department { get; set; } = string.Empty;
+    public string GitHubUsername { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? PasswordResetToken { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTime? PasswordResetTokenExpiresAt { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
 

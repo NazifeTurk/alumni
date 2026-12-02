@@ -1,5 +1,6 @@
 using Alumni.Data;
 using Alumni.Models;
+using Alumni.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
@@ -11,10 +12,14 @@ namespace Alumni.Controllers;
 public class AuthController : Controller
 {
     private readonly AlumniDbContext _db;
+    private readonly IMailService _mailService;
+    private readonly IGitHubService _githubService;
 
-    public AuthController(AlumniDbContext db)
+    public AuthController(AlumniDbContext db, IMailService mailService, IGitHubService githubService)
     {
         _db = db;
+        _mailService = mailService;
+        _githubService = githubService;
     }
 
     // ─── Shared HTML helpers ───────────────────────────────────────────────────
@@ -265,24 +270,35 @@ public class AuthController : Controller
         _db.Users.Add(user);
         await _db.SaveChangesAsync();
 
+        // 📤 Outbound Mailing Service: Send Welcome Email via Mailtrap.io
+        var mailSent = await _mailService.SendWelcomeEmailAsync(user.Email, user.Name, user.Department, user.GraduationYear);
+
         // Auto-login after register
         HttpContext.Session.SetString("UserId", user.Id.ToString());
         HttpContext.Session.SetString("UserName", user.Name);
         HttpContext.Session.SetString("UserEmail", user.Email);
         HttpContext.Session.SetString("UserRole", user.Role);
 
-        return Redirect("/");
+        var welcomeMsg = mailSent
+            ? "Hoş geldiniz! Kayıt onay e-postanız Mailtrap üzerinden gönderildi."
+            : "Hoş geldiniz! Hesabınız başarıyla oluşturuldu.";
+
+        return Redirect("/profile?msg=" + Uri.EscapeDataString(welcomeMsg));
     }
 
     // ─── GET /auth/login ───────────────────────────────────────────────────────
     [HttpGet("login")]
-    public IActionResult Login([FromQuery] string? error, [FromQuery] string? returnUrl)
+    public IActionResult Login([FromQuery] string? error, [FromQuery] string? msg, [FromQuery] string? returnUrl)
     {
         if (!string.IsNullOrEmpty(HttpContext.Session.GetString("UserId")))
             return Redirect(returnUrl ?? "/");
 
         var errorHtml = error != null
             ? $"""<div class="alert alert-error">⚠️ {System.Net.WebUtility.HtmlEncode(error)}</div>"""
+            : "";
+
+        var msgHtml = msg != null
+            ? $"""<div class="alert alert-success">✓ {System.Net.WebUtility.HtmlEncode(msg)}</div>"""
             : "";
 
         var body = $"""
@@ -293,6 +309,7 @@ public class AuthController : Controller
                 </div>
                 <h1 class="auth-title">Giriş Yap</h1>
                 <p class="auth-sub">Mezun Takip Sistemine Hoş Geldiniz</p>
+                {msgHtml}
                 {errorHtml}
                 <form method="POST" action="/auth/login{(returnUrl != null ? "?returnUrl=" + Uri.EscapeDataString(returnUrl) : "")}">
                   <div class="form-group">
@@ -300,7 +317,10 @@ public class AuthController : Controller
                     <input type="email" name="email" placeholder="nazife@ogr.iu.edu.tr" required autofocus>
                   </div>
                   <div class="form-group">
-                    <label>Şifre</label>
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem;">
+                      <label style="margin-bottom:0;">Şifre</label>
+                      <a href="/auth/forgot-password" style="font-size:0.78rem;color:var(--green);font-weight:600;text-decoration:none;">Şifremi Unuttum?</a>
+                    </div>
                     <input type="password" name="password" placeholder="••••••••" required>
                   </div>
                   <button type="submit" class="form-submit">Giriş Yap</button>
@@ -337,6 +357,170 @@ public class AuthController : Controller
         HttpContext.Session.SetString("UserRole", user.Role);
 
         return Redirect(returnUrl ?? "/");
+    }
+
+    // ─── GET /auth/forgot-password ─────────────────────────────────────────────
+    [HttpGet("forgot-password")]
+    public IActionResult ForgotPassword([FromQuery] string? msg, [FromQuery] string? error)
+    {
+        var msgHtml = msg != null
+            ? $"""<div class="alert alert-success">✓ {System.Net.WebUtility.HtmlEncode(msg)}</div>"""
+            : "";
+        var errHtml = error != null
+            ? $"""<div class="alert alert-error">⚠️ {System.Net.WebUtility.HtmlEncode(error)}</div>"""
+            : "";
+
+        var body = $"""
+            <div class="auth-container">
+              <div class="auth-card">
+                <div class="auth-logo">
+                  <img src="/assets/iu-logo.svg" onerror="this.onerror=null;this.src='https://upload.wikimedia.org/wikipedia/commons/1/1e/%C4%B0stanbul_%C3%9Cniversitesi_Logo.svg';" alt="İÜ">
+                </div>
+                <h1 class="auth-title">Şifremi Unuttum</h1>
+                <p class="auth-sub">Kayıtlı e-posta adresinize şifre sıfırlama bağlantısı gönderelim</p>
+                {msgHtml}
+                {errHtml}
+                <form method="POST" action="/auth/forgot-password">
+                  <div class="form-group">
+                    <label>Kayıtlı E-posta Adresi</label>
+                    <input type="email" name="email" placeholder="nazife@ogr.iu.edu.tr" required autofocus>
+                  </div>
+                  <button type="submit" class="form-submit">📧 Sıfırlama Bağlantısı Gönder</button>
+                </form>
+                <div class="divider">veya</div>
+                <div class="auth-alt"><a href="/auth/login">&larr; Giriş Sayfasına Dön</a></div>
+              </div>
+            </div>
+            """;
+
+        return Content(PageShell(HttpContext, "Şifremi Unuttum", body, "forgot"), "text/html");
+    }
+
+    // ─── POST /auth/forgot-password ────────────────────────────────────────────
+    [HttpPost("forgot-password")]
+    public async Task<IActionResult> ForgotPasswordPost([FromForm] string email)
+    {
+        if (string.IsNullOrWhiteSpace(email))
+            return Redirect("/auth/forgot-password?error=" + Uri.EscapeDataString("Lütfen geçerli bir e-posta adresi girin."));
+
+        var normalizedEmail = email.Trim();
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Email.ToLower() == normalizedEmail.ToLower());
+
+        if (user == null)
+            return Redirect("/auth/forgot-password?error=" + Uri.EscapeDataString("Bu e-posta adresine kayıtlı bir kullanıcı bulunamadı."));
+
+        // Generate cryptographically secure 32-byte hex reset token valid for 30 minutes
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLower();
+        user.PasswordResetToken = token;
+        user.PasswordResetTokenExpiresAt = DateTime.UtcNow.AddMinutes(30);
+        user.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync();
+
+        var resetUrl = $"{Request.Scheme}://{Request.Host}/auth/reset-password?token={token}";
+        var sent = await _mailService.SendPasswordResetEmailAsync(user.Email, user.Name, resetUrl);
+
+        if (sent)
+            return Redirect("/auth/forgot-password?msg=" + Uri.EscapeDataString($"Şifre sıfırlama bağlantısı {user.Email} adresine gönderildi (Mailtrap.io)."));
+
+        return Redirect("/auth/forgot-password?error=" + Uri.EscapeDataString("Sıfırlama e-postası gönderilirken bir SMTP hatası oluştu. Lütfen tekrar deneyin."));
+    }
+
+    // ─── GET /auth/reset-password ──────────────────────────────────────────────
+    [HttpGet("reset-password")]
+    public async Task<IActionResult> ResetPassword([FromQuery] string? token, [FromQuery] string? error)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+            return Redirect("/auth/forgot-password?error=" + Uri.EscapeDataString("Geçersiz şifre sıfırlama bağlantısı."));
+
+        var user = await _db.Users.FirstOrDefaultAsync(u =>
+            u.PasswordResetToken == token &&
+            u.PasswordResetTokenExpiresAt != null &&
+            u.PasswordResetTokenExpiresAt > DateTime.UtcNow);
+
+        if (user == null)
+        {
+            var expiredBody = """
+                <div class="auth-container">
+                  <div class="auth-card">
+                    <div class="auth-logo">
+                      <img src="/assets/iu-logo.svg" onerror="this.onerror=null;this.src='https://upload.wikimedia.org/wikipedia/commons/1/1e/%C4%B0stanbul_%C3%9Cniversitesi_Logo.svg';" alt="İÜ">
+                    </div>
+                    <h1 class="auth-title">Bağlantı Geçersiz</h1>
+                    <p class="auth-sub">Bu şifre sıfırlama bağlantısı geçersiz veya 30 dakikalık süresi dolmuş.</p>
+                    <div class="alert alert-error">⚠️ Lütfen yeni bir şifre sıfırlama talebi oluşturun.</div>
+                    <a href="/auth/forgot-password" class="form-submit" style="display:block;text-align:center;text-decoration:none;">Yeni Bağlantı İste</a>
+                  </div>
+                </div>
+                """;
+            return Content(PageShell(HttpContext, "Bağlantı Geçersiz", expiredBody, "reset"), "text/html");
+        }
+
+        var errHtml = error != null
+            ? $"""<div class="alert alert-error">⚠️ {System.Net.WebUtility.HtmlEncode(error)}</div>"""
+            : "";
+
+        var body = $"""
+            <div class="auth-container">
+              <div class="auth-card">
+                <div class="auth-logo">
+                  <img src="/assets/iu-logo.svg" onerror="this.onerror=null;this.src='https://upload.wikimedia.org/wikipedia/commons/1/1e/%C4%B0stanbul_%C3%9Cniversitesi_Logo.svg';" alt="İÜ">
+                </div>
+                <h1 class="auth-title">Yeni Şifre Belirle</h1>
+                <p class="auth-sub">{System.Net.WebUtility.HtmlEncode(user.Email)} hesabı için yeni şifrenizi girin</p>
+                {errHtml}
+                <form method="POST" action="/auth/reset-password">
+                  <input type="hidden" name="token" value="{System.Net.WebUtility.HtmlEncode(token)}">
+                  <div class="form-group">
+                    <label>Yeni Şifre</label>
+                    <input type="password" name="newPassword" placeholder="En az 6 karakter" minlength="6" required autofocus>
+                  </div>
+                  <div class="form-group">
+                    <label>Yeni Şifre (Tekrar)</label>
+                    <input type="password" name="confirmPassword" placeholder="Yeni şifreyi tekrar girin" minlength="6" required>
+                  </div>
+                  <button type="submit" class="form-submit">🔐 Şifremi Güncelle</button>
+                </form>
+              </div>
+            </div>
+            """;
+
+        return Content(PageShell(HttpContext, "Yeni Şifre Belirle", body, "reset"), "text/html");
+    }
+
+    // ─── POST /auth/reset-password ─────────────────────────────────────────────
+    [HttpPost("reset-password")]
+    public async Task<IActionResult> ResetPasswordPost(
+        [FromForm] string token,
+        [FromForm] string newPassword,
+        [FromForm] string confirmPassword)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+            return Redirect("/auth/forgot-password?error=" + Uri.EscapeDataString("Geçersiz sıfırlama jetonu."));
+
+        if (string.IsNullOrWhiteSpace(newPassword) || newPassword.Length < 6)
+            return Redirect($"/auth/reset-password?token={Uri.EscapeDataString(token)}&error=" + Uri.EscapeDataString("Yeni şifre en az 6 karakter olmalıdır."));
+
+        if (newPassword != confirmPassword)
+            return Redirect($"/auth/reset-password?token={Uri.EscapeDataString(token)}&error=" + Uri.EscapeDataString("Şifreler birbiriyle eşleşmiyor."));
+
+        var user = await _db.Users.FirstOrDefaultAsync(u =>
+            u.PasswordResetToken == token &&
+            u.PasswordResetTokenExpiresAt != null &&
+            u.PasswordResetTokenExpiresAt > DateTime.UtcNow);
+
+        if (user == null)
+            return Redirect("/auth/forgot-password?error=" + Uri.EscapeDataString("Şifre sıfırlama bağlantısının süresi dolmuş veya geçersiz."));
+
+        user.PasswordHash = HashPassword(newPassword);
+        user.PasswordResetToken = null;
+        user.PasswordResetTokenExpiresAt = null;
+        user.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync();
+
+        // 📤 Outbound Mailing Service: Send Password Changed Security Confirmation
+        await _mailService.SendPasswordChangedEmailAsync(user.Email, user.Name);
+
+        return Redirect("/auth/login?msg=" + Uri.EscapeDataString("Şifreniz başarıyla güncellendi! Yeni şifrenizle giriş yapabilirsiniz."));
     }
 
     // ─── GET /auth/logout ──────────────────────────────────────────────────────
@@ -391,6 +575,77 @@ public class AuthController : Controller
               """))
             : "<p style='color:var(--muted);font-size:0.85rem;padding:0.5rem 0;'>Henüz yayınladığınız bir ilan bulunmuyor.</p>";
 
+        GitHubProfileResult? ghProfile = null;
+        if (!string.IsNullOrWhiteSpace(user.GitHubUsername))
+        {
+            ghProfile = await _githubService.GetUserProfileAsync(user.GitHubUsername);
+        }
+
+        string githubSectionHtml;
+        if (ghProfile != null)
+        {
+            var repoCards = ghProfile.Repositories.Any()
+                ? string.Join("", ghProfile.Repositories.Select(r => $"""
+                    <a href="{System.Net.WebUtility.HtmlEncode(r.HtmlUrl)}" target="_blank" rel="noopener" style="display:block;padding:0.85rem 1rem;border:1px solid var(--hairline);border-radius:4px;background:var(--canvas);text-decoration:none;color:inherit;transition:border-color 0.15s;">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+                        <strong style="color:var(--green);font-size:0.92rem;">{System.Net.WebUtility.HtmlEncode(r.Name)}</strong>
+                        <span style="font-size:0.75rem;color:var(--muted);font-weight:600;">★ {r.StargazersCount} · ⑂ {r.ForksCount} · {System.Net.WebUtility.HtmlEncode(r.Language)}</span>
+                      </div>
+                      {(string.IsNullOrWhiteSpace(r.Description) ? "" : $"<div style=\"font-size:0.8rem;color:var(--muted);margin-top:0.3rem;line-height:1.45;\">{System.Net.WebUtility.HtmlEncode(r.Description)}</div>")}
+                    </a>
+                  """))
+                : "<p style='color:var(--muted);font-size:0.85rem;'>Herkese açık depo bulunamadı.</p>";
+
+            githubSectionHtml = $"""
+                <div class="auth-card" style="padding:1.75rem;margin-top:1.5rem;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;flex-wrap:wrap;gap:0.75rem;">
+                    <h2 style="font-size:1.15rem;font-weight:700;color:var(--green);display:flex;align-items:center;gap:0.5rem;">
+                      <span>🐙</span> GitHub Portfolyosu <span class="badge badge-admin" style="font-size:0.65rem;">Canlı REST API</span>
+                    </h2>
+                    <a href="{System.Net.WebUtility.HtmlEncode(ghProfile.HtmlUrl)}" target="_blank" rel="noopener" class="btn btn-ghost" style="padding:0.35rem 0.9rem;font-size:0.78rem;">github.com/{System.Net.WebUtility.HtmlEncode(ghProfile.Login)} &rarr;</a>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:1rem;background:var(--inset);padding:1rem;border-radius:4px;border:1px solid var(--hairline);margin-bottom:1.25rem;flex-wrap:wrap;">
+                    <img src="{System.Net.WebUtility.HtmlEncode(ghProfile.AvatarUrl)}" alt="{System.Net.WebUtility.HtmlEncode(ghProfile.Login)}" style="width:60px;height:60px;border-radius:9999px;border:1px solid var(--hairline);object-fit:cover;">
+                    <div style="flex:1;min-width:200px;">
+                      <div style="font-weight:700;font-size:1rem;color:var(--text);">{System.Net.WebUtility.HtmlEncode(ghProfile.Name)} <span style="font-weight:500;color:var(--muted);font-size:0.85rem;">@{System.Net.WebUtility.HtmlEncode(ghProfile.Login)}</span></div>
+                      {(string.IsNullOrWhiteSpace(ghProfile.Bio) ? "" : $"<div style=\"font-size:0.84rem;color:var(--muted);margin-top:0.2rem;\">{System.Net.WebUtility.HtmlEncode(ghProfile.Bio)}</div>")}
+                      <div style="display:flex;gap:1rem;margin-top:0.5rem;font-size:0.78rem;font-weight:700;color:var(--green);flex-wrap:wrap;">
+                        <span>📦 {ghProfile.PublicRepos} Public Repo</span>
+                        <span>👥 {ghProfile.Followers} Takipçi</span>
+                        <span>🔗 {ghProfile.Following} Takip</span>
+                        {(string.IsNullOrWhiteSpace(ghProfile.Location) ? "" : $"<span>📍 {System.Net.WebUtility.HtmlEncode(ghProfile.Location)}</span>")}
+                      </div>
+                    </div>
+                  </div>
+                  <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:0.75rem;">
+                    {repoCards}
+                  </div>
+                </div>
+                """;
+        }
+        else if (!string.IsNullOrWhiteSpace(user.GitHubUsername))
+        {
+            githubSectionHtml = $"""
+                <div class="auth-card" style="padding:1.5rem;margin-top:1.5rem;">
+                  <h2 style="font-size:1.05rem;font-weight:700;color:var(--green);margin-bottom:0.5rem;">🐙 GitHub Portfolyosu</h2>
+                  <p style="font-size:0.85rem;color:var(--muted);">
+                    <code>{System.Net.WebUtility.HtmlEncode(user.GitHubUsername)}</code> kullanıcısı için GitHub REST API verisi şu an alınamadı. Kullanıcı adını kontrol edip tekrar deneyebilirsiniz.
+                  </p>
+                </div>
+                """;
+        }
+        else
+        {
+            githubSectionHtml = """
+                <div class="auth-card" style="padding:1.5rem;margin-top:1.5rem;">
+                  <h2 style="font-size:1.05rem;font-weight:700;color:var(--green);margin-bottom:0.4rem;">🐙 GitHub Portfolyonuzu Bağlayın</h2>
+                  <p style="font-size:0.85rem;color:var(--muted);">
+                    Yukarıdaki <strong>GitHub Kullanıcı Adı</strong> alanına kullanıcı adınızı (örn: <code>NazifeTurk</code>) kaydederek açık kaynak repolarınızı canlı olarak profilinizde sergileyebilirsiniz.
+                  </p>
+                </div>
+                """;
+        }
+
         var body = $"""
             <div style="max-width: 860px; margin: 0 auto; padding: 0 1rem 3rem;">
               <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1.5rem;flex-wrap:wrap;gap:1rem;">
@@ -425,6 +680,10 @@ public class AuthController : Controller
                     <div class="form-group">
                       <label>Bölüm / Fakülte</label>
                       <input type="text" name="department" value="{System.Net.WebUtility.HtmlEncode(user.Department)}" placeholder="Örn: Bilgisayar Mühendisliği">
+                    </div>
+                    <div class="form-group">
+                      <label>GitHub Kullanıcı Adı (Canlı Portfolyo)</label>
+                      <input type="text" name="githubUsername" value="{System.Net.WebUtility.HtmlEncode(user.GitHubUsername)}" placeholder="Örn: NazifeTurk">
                     </div>
                     <div class="form-group">
                       <label>Mezuniyet Yılı</label>
@@ -472,6 +731,8 @@ public class AuthController : Controller
                   </div>
                 </div>
               </div>
+
+              {githubSectionHtml}
             </div>
             """;
 
@@ -483,6 +744,7 @@ public class AuthController : Controller
     public async Task<IActionResult> ProfileUpdate(
         [FromForm] string name,
         [FromForm] string? department,
+        [FromForm] string? githubUsername,
         [FromForm] int graduationYear,
         [FromForm] string? newPassword)
     {
@@ -498,17 +760,25 @@ public class AuthController : Controller
 
         user.Name = name.Trim();
         user.Department = department?.Trim() ?? "";
+        user.GitHubUsername = GitHubApiService.NormalizeUsername(githubUsername);
         user.GraduationYear = graduationYear > 0 ? graduationYear : user.GraduationYear;
         user.UpdatedAt = DateTime.UtcNow;
 
+        bool passwordChanged = false;
         if (!string.IsNullOrWhiteSpace(newPassword))
         {
             if (newPassword.Length < 6)
                 return Redirect("/profile?error=Yeni+şifre+en+az+6+karakter+olmalıdır.");
             user.PasswordHash = HashPassword(newPassword);
+            passwordChanged = true;
         }
 
         await _db.SaveChangesAsync();
+
+        if (passwordChanged)
+        {
+            await _mailService.SendPasswordChangedEmailAsync(user.Email, user.Name);
+        }
 
         // Update active session name
         HttpContext.Session.SetString("UserName", user.Name);

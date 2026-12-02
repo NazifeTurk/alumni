@@ -29,6 +29,9 @@ public class AlumniDbContext : DbContext
             entity.Property(u => u.Role).HasMaxLength(50).HasDefaultValue("alumni");
             entity.Property(u => u.PasswordHash).HasMaxLength(256).HasDefaultValue("");
             entity.Property(u => u.Department).HasMaxLength(150).HasDefaultValue("");
+            entity.Property(u => u.GitHubUsername).HasMaxLength(100).HasDefaultValue("");
+            entity.Property(u => u.PasswordResetToken).HasMaxLength(128);
+            entity.Property(u => u.PasswordResetTokenExpiresAt);
             entity.Property(u => u.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
         });
 

@@ -9,10 +9,12 @@ namespace Alumni.Controllers;
 public class UserController : Controller
 {
     private readonly IUserService _userService;
+    private readonly IGitHubService _githubService;
 
-    public UserController(IUserService userService)
+    public UserController(IUserService userService, IGitHubService githubService)
     {
         _userService = userService;
+        _githubService = githubService;
     }
 
     // 5. GET /users -> Listing all users with semantic HTML View
@@ -43,9 +45,9 @@ public class UserController : Controller
         return Redirect("/users");
     }
 
-    // 6. GET /users/{id} -> Single user detail view (R in CRUD)
+    // 6. GET /users/{id} -> Single user detail view (R in CRUD) + Live GitHub REST API Portfolio
     [HttpGet("{id:int}")]
-    public IActionResult Details(int id)
+    public async Task<IActionResult> Details(int id)
     {
         var user = _userService.GetById(id);
         if (user == null)
@@ -53,7 +55,13 @@ public class UserController : Controller
             return NotFound("User not found.");
         }
 
-        return Content(RenderUserDetailView(user), "text/html");
+        GitHubProfileResult? ghProfile = null;
+        if (!string.IsNullOrWhiteSpace(user.GitHubUsername))
+        {
+            ghProfile = await _githubService.GetUserProfileAsync(user.GitHubUsername);
+        }
+
+        return Content(RenderUserDetailView(user, ghProfile), "text/html");
     }
 
     // 6. POST /users/{id}/delete -> Delete user from HTML view action (D in CRUD)
@@ -381,17 +389,54 @@ public class UserController : Controller
         """;
     }
 
-    private string RenderUserDetailView(UserModel user)
+    private string RenderUserDetailView(UserModel user, GitHubProfileResult? ghProfile = null)
     {
+        var githubCardHtml = "";
+        if (ghProfile != null)
+        {
+            var repoItems = ghProfile.Repositories.Any()
+                ? string.Join("\n", ghProfile.Repositories.Select(r => $"""
+                    <a href="{System.Net.WebUtility.HtmlEncode(r.HtmlUrl)}" target="_blank" rel="noopener" style="display:block;padding:0.75rem;border:1px solid #E2DFD6;border-radius:4px;background:#FAF9F6;text-decoration:none;color:inherit;margin-bottom:0.5rem;">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+                        <strong style="color:#004225;font-size:0.9rem;">{System.Net.WebUtility.HtmlEncode(r.Name)}</strong>
+                        <span style="font-size:0.75rem;color:#55685C;">★ {r.StargazersCount} · {System.Net.WebUtility.HtmlEncode(r.Language)}</span>
+                      </div>
+                      {(string.IsNullOrWhiteSpace(r.Description) ? "" : $"<div style=\"font-size:0.8rem;color:#55685C;margin-top:0.25rem;\">{System.Net.WebUtility.HtmlEncode(r.Description)}</div>")}
+                    </a>
+                    """))
+                : "<p style=\"font-size:0.85rem;color:#55685C;\">Herkese açık depo bulunamadı.</p>";
+
+            githubCardHtml = $"""
+                <div style="margin-top:1.75rem;padding-top:1.5rem;border-top:1px solid #E2DFD6;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1rem;">
+                    <h3 style="color:#004225;font-size:1.1rem;margin:0;">🐙 GitHub Portfolyosu (Canlı API)</h3>
+                    <a href="{System.Net.WebUtility.HtmlEncode(ghProfile.HtmlUrl)}" target="_blank" rel="noopener" style="font-size:0.8rem;color:#004225;font-weight:600;text-decoration:none;">@{System.Net.WebUtility.HtmlEncode(ghProfile.Login)} &rarr;</a>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:1rem;margin-bottom:1rem;background:#F5F4EE;padding:0.85rem;border-radius:4px;border:1px solid #E2DFD6;">
+                    <img src="{System.Net.WebUtility.HtmlEncode(ghProfile.AvatarUrl)}" alt="{System.Net.WebUtility.HtmlEncode(ghProfile.Login)}" style="width:52px;height:52px;border-radius:9999px;border:1px solid #E2DFD6;object-fit:cover;">
+                    <div>
+                      <div style="font-weight:700;color:#0F2A1D;">{System.Net.WebUtility.HtmlEncode(ghProfile.Name)}</div>
+                      {(string.IsNullOrWhiteSpace(ghProfile.Bio) ? "" : $"<div style=\"font-size:0.82rem;color:#55685C;margin-top:0.15rem;\">{System.Net.WebUtility.HtmlEncode(ghProfile.Bio)}</div>")}
+                      <div style="font-size:0.78rem;color:#004225;font-weight:600;margin-top:0.3rem;">{ghProfile.PublicRepos} Repo &bull; {ghProfile.Followers} Takipçi &bull; {ghProfile.Following} Takip</div>
+                    </div>
+                  </div>
+                  {repoItems}
+                </div>
+                """;
+        }
+
         return $$"""
         <!DOCTYPE html>
         <html lang="tr">
         <head>
             <meta charset="UTF-8">
-            <title>Mezun Profili — {{user.Name}}</title>
+            <title>Mezun Profili — {{System.Net.WebUtility.HtmlEncode(user.Name)}}</title>
+            <link rel="preconnect" href="https://fonts.googleapis.com">
+            <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+            <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
             <style>
-                body { font-family: sans-serif; background: #FAF9F6; color: #1C2920; padding: 2rem; display: flex; justify-content: center; }
-                .card { background: #FFFFFF; border-radius: 4px; padding: 2.25rem; width: 100%; max-width: 550px; border: 1px solid #E2DFD6; box-shadow: none; }
+                body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background: #FAF9F6; color: #1C2920; padding: 2rem; display: flex; justify-content: center; }
+                .card { background: #FFFFFF; border-radius: 4px; padding: 2.25rem; width: 100%; max-width: 600px; border: 1px solid #E2DFD6; box-shadow: none; }
                 .logo { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1.5rem; }
                 .logo img { width: 44px; height: 44px; }
                 .row { display: flex; justify-content: space-between; padding: 0.75rem 0; border-bottom: 1px solid #EBE8E0; font-size: 0.95rem; }
@@ -406,16 +451,19 @@ public class UserController : Controller
                 <div class="logo">
                     <img src="/assets/iu-logo.svg" onerror="this.src='https://upload.wikimedia.org/wikipedia/commons/1/1e/%C4%B0stanbul_%C3%9Cniversitesi_Logo.svg';" alt="IU">
                     <div>
-                        <h2 style="color: #004225; font-size: 1.4rem;">Mezun Profili #{{user.Id}}</h2>
+                        <h2 style="color: #004225; font-size: 1.4rem; margin: 0;">Mezun Profili #{{user.Id}}</h2>
                         <span style="color: #55685C; font-size: 0.85rem;">İstanbul Üniversitesi &bull; Nazife Türk</span>
                     </div>
                 </div>
                 
-                <div class="row"><span class="label">Ad Soyad</span><span class="value">{{user.Name}}</span></div>
-                <div class="row"><span class="label">E-posta</span><span class="value">{{user.Email}}</span></div>
+                <div class="row"><span class="label">Ad Soyad</span><span class="value">{{System.Net.WebUtility.HtmlEncode(user.Name)}}</span></div>
+                <div class="row"><span class="label">E-posta</span><span class="value">{{System.Net.WebUtility.HtmlEncode(user.Email)}}</span></div>
+                <div class="row"><span class="label">Bölüm</span><span class="value">{{(string.IsNullOrWhiteSpace(user.Department) ? "—" : System.Net.WebUtility.HtmlEncode(user.Department))}}</span></div>
                 <div class="row"><span class="label">Mezuniyet Yılı</span><span class="value">{{user.GraduationYear}}</span></div>
-                <div class="row"><span class="label">Rol / Unvan</span><span class="value">{{user.Role}}</span></div>
+                <div class="row"><span class="label">Rol / Unvan</span><span class="value">{{System.Net.WebUtility.HtmlEncode(user.Role)}}</span></div>
                 <div class="row"><span class="label">Kayıt Tarihi</span><span class="value">{{user.CreatedAt:yyyy-MM-dd HH:mm}} UTC</span></div>
+
+                {{githubCardHtml}}
 
                 <a href="/users" class="btn">&larr; Mezunlar Listesine Dön</a>
             </div>

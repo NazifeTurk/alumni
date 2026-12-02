@@ -35,6 +35,10 @@ builder.Services.AddScoped<IUserService, DbUserService>();
 builder.Services.AddScoped<IAnnouncementService, DbAnnouncementService>();
 builder.Services.AddScoped<IJobPostingService, DbJobPostingService>();
 
+// 📤 Outbound Services Layer: Mailtrap.io SMTP & GitHub REST API v3
+builder.Services.AddScoped<IMailService, MailtrapMailService>();
+builder.Services.AddHttpClient<IGitHubService, GitHubApiService>();
+
 // Fallback In-Memory stores for development / testing without containers
 builder.Services.AddSingleton<InMemoryUserService>();
 builder.Services.AddSingleton<InMemoryAnnouncementService>();
@@ -117,6 +121,39 @@ app.MapGet("/swagger", () => Results.Redirect("/api/swagger"));
 app.MapGet("/api/test/500", () =>
 {
     throw new InvalidOperationException("Simulation of an internal server exception for 5xx Guardian verification.");
+});
+
+// 📤 Outbound Mailing verification route (Mailtrap.io)
+app.MapPost("/api/mail/test", async (HttpContext ctx, IMailService mailService) =>
+{
+    var to = ctx.Request.Query["to"].FirstOrDefault() ?? "nazife.turk@ogr.iu.edu.tr";
+    var sent = await mailService.SendWelcomeEmailAsync(to, "Nazife Türk", "Bilgisayar Bilimleri", 2026);
+    return sent
+        ? Results.Ok(new { status = "sent", provider = "mailtrap.io", recipient = to })
+        : Results.Json(new { status = "failed", provider = "mailtrap.io", recipient = to, hint = "Check SMTP_USER and SMTP_PASSWORD in .env" }, statusCode: 502);
+});
+
+// 🐙 Outbound External API: GitHub REST API v3 proxy/portfolio endpoint
+app.MapGet("/api/github/{username}", async (string username, IGitHubService githubService) =>
+{
+    var profile = await githubService.GetUserProfileAsync(username);
+    if (profile == null)
+    {
+        return Results.NotFound(new
+        {
+            status = "error",
+            code = 404,
+            provider = "api.github.com",
+            message = $"GitHub user '{username}' could not be retrieved."
+        });
+    }
+
+    return Results.Ok(new
+    {
+        status = "success",
+        provider = "api.github.com",
+        data = profile
+    });
 });
 
 app.UseRouting();

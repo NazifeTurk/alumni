@@ -19,6 +19,7 @@ An enterprise-ready, modular web application engineered to track university grad
 - [📐 AI Design System Specification (DESIGN.MD / design.md)](DESIGN.MD)
 - [🎯 Project Overview](#-project-overview)
 - [🏛️ Architectural Design & Layering](#️-architectural-design--layering)
+- [📤 External / Outbound Services (Out Services) — Mailing](#-external--outbound-services-out-services--mailing)
 - [⚖️ Technology Stack & Trade-offs (Defense)](#️-technology-stack--trade-offs-defense)
 - [🚀 Quick Start: The One-Command Rule](#-quick-start-the-one-command-rule)
 - [🧪 The Forgetting Test (Database Persistence)](#-the-forgetting-test-database-persistence-verification)
@@ -52,49 +53,132 @@ The **Alumni Tracking System** bridges academic institutions and their graduates
 
 ## 🏛️ Architectural Design & Layering
 
-The system is constructed with strict separation of concerns following clean enterprise ASP.NET Core architectural patterns:
+The system is constructed with strict separation of concerns following a clean **Layered Architecture** (Presentation → Middleware → Controller/Routing → Business/Service → Data Access & Outbound Services → Infrastructure):
 
 ```text
-[ HTTP Client / Browser / Single-Page Application ]
-                        │
-                        ▼
-┌────────────────────────────────────────────────────────┐
-│               HTTP Request Pipeline                    │
-│   - Middleware: Routing, HSTS, Logging, Exception      │
-│   - Security & Authentication Filters                  │
-└───────────────────────┬────────────────────────────────┘
-                        │
-                        ▼
-┌────────────────────────────────────────────────────────┐
-│               Controller / Endpoint Layer              │
-│   - RESTful API Controllers (src/Controllers/)         │
-│   - Request validation, parameter mapping & dispatch   │
-│   - Standard HTTP response codes (200, 201, 400, 404)  │
-└───────────────────────┬────────────────────────────────┘
-                        │
-                        ▼
-┌────────────────────────────────────────────────────────┐
-│               Service / Business Logic Layer           │
-│   - Domain services & business rules (src/Services/)   │
-│   - Decoupled contracts via Interfaces (IAlumniService)│
-│   - Dependency Injection registration                  │
-└───────────────────────┬────────────────────────────────┘
-                        │
-                        ▼
-┌────────────────────────────────────────────────────────┐
-│               Data Access & ORM Layer                  │
-│   - Entity Framework Core DbContext (src/Data/)        │
-│   - Relational Domain Entities & Mappings (src/Models/)│
-│   - Code-First Migrations                              │
-└───────────────────────┬────────────────────────────────┘
-                        │
-                        ▼
-┌────────────────────────────────────────────────────────┐
-│               Persistent Storage                       │
-│   - PostgreSQL 16 Relational Database Engine           │
-│   - ACID Compliance, Foreign Key Relational Integrity   │
-└────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  1. PRESENTATION & CLIENT LAYER (src/views/, Browser, Swagger, API Clients)  │
+│  • Server-rendered HTML/CSS UI (home.html, 404.html, Inter + #FAF9F6/#004225)│
+│  • Dynamic Role-Based Navigation (Guest / Alumni / Student / Faculty / Admin)│
+└──────────────────────────────────────┬───────────────────────────────────────┘
+                                       │ HTTP / HTTPS
+                                       ▼
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  2. HTTP REQUEST PIPELINE & MIDDLEWARE LAYER (src/middlewares/)              │
+│  • RequestLoggingMiddleware     — Single-line latency & status telemetry     │
+│  • ServerErrorGuardianMiddleware— 5xx crash shield + logs/error.logs audit   │
+│  • NotFoundGuardianMiddleware   — 404 guardian + browser redirect handling   │
+│  • Session & AuthSessionMiddleware — Cookie session unpacking & RBAC context │
+└──────────────────────────────────────┬───────────────────────────────────────┘
+                                       │
+                                       ▼
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  3. CONTROLLER & ROUTING LAYER (src/controllers/, src/routes/)               │
+│  • Web/View Controllers: AuthController, AdminController, UserController,    │
+│    JobPostingController, AnnouncementController                              │
+│  • REST API Controllers: ApiUserController, ApiJobPostingController,         │
+│    ApiAnnouncementController + Minimal Routes (BasicRoutes, UserApiRoutes)   │
+│  • Input validation, RBAC guards, DTO binding & RFC HTTP status mapping      │
+└──────────────────────────────────────┬───────────────────────────────────────┘
+                                       │ Dependency Injection (Interfaces)
+                                       ▼
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  4. SERVICE / BUSINESS LOGIC LAYER (src/services/)                           │
+│  • Domain Interfaces & Implementations:                                      │
+│    IUserService, IJobPostingService, IAnnouncementService, FileErrorLogger   │
+│  • Business rules, SHA-256 salted credential verification & orchestration    │
+└──────────────────────────┬─────────────────────────────┬─────────────────────┘
+                           │                             │
+                           ▼                             ▼
+┌──────────────────────────────────────────┐  ┌────────────────────────────────┐
+│  5A. DATA ACCESS & ORM LAYER (src/Data/) │  │ 5B. OUTBOUND / EXTERNAL LAYER  │
+│  • EF Core AlumniDbContext & Migrations  │  │     (Out Services — Mailing)   │
+│  • Domain Entities (src/models/)         │  │ • IMailService Contract        │
+│  • DatabaseSeeder & Model Factories      │  │ • SMTP / Transactional Relay   │
+└──────────────────────────┬───────────────┘  │ • Async Notification Dispatch  │
+                           │                  └────────────────┬───────────────┘
+                           ▼                                   ▼
+┌──────────────────────────────────────────┐  ┌────────────────────────────────┐
+│  6A. PERSISTENT STORAGE (Infrastructure) │  │ 6B. EXTERNAL PROVIDERS (Out)   │
+│  • PostgreSQL 16 (postgres_data volume)  │  │ • SMTP / Mail Relay (Mailpit / │
+│  • Local Audit Storage (logs/error.logs) │  │   SendGrid / Resend / IU SMTP) │
+└──────────────────────────────────────────┘  └────────────────────────────────┘
 ```
+
+### Layer Responsibilities Breakdown
+
+| Layer | Directory / Modules | Primary Responsibility |
+| :--- | :--- | :--- |
+| **1. Presentation Layer** | `src/views/`, HTML renderers | Renders responsive UI views (`Inter` typography, `#FAF9F6` / `#004225` theme, dynamic role-based navigation) and JSON responses for API clients. |
+| **2. Middleware Layer** | `src/middlewares/`, `src/Program.cs` | Cross-cutting concerns: request/duration logging, global 5xx/404 exception interception, session cookie loading, and `HttpContext.Items` auth enrichment. |
+| **3. Controller & Routing Layer** | `src/controllers/`, `src/routes/` | Maps HTTP verbs/URLs to actions, validates inputs & DTOs, enforces role guards (`/admin`, `/profile`), and returns semantic HTTP status codes (`200`, `201`, `302`, `400`, `403`, `404`, `409`). |
+| **4. Service / Business Layer** | `src/services/` | Encapsulates core domain logic behind DI interfaces (`IUserService`, `IJobPostingService`, `IAnnouncementService`) so controllers remain decoupled from storage and external I/O. |
+| **5A. Data Access & ORM Layer** | `src/Data/`, `src/models/`, `src/Migrations/` | Maps C# entities (`User`, `JobPosting`, `Application`, `Announcement`) to PostgreSQL tables via EF Core, enforcing `UNIQUE` and `ON DELETE RESTRICT/CASCADE` constraints. |
+| **5B. Outbound Services Layer** | External Service Adapters (`IMailService`) | Isolates all outgoing communication with third-party/external systems—most notably **Mailing (SMTP / Transactional Email)**—behind swappable interfaces. |
+| **6. Infrastructure Layer** | `docker-compose.yml`, PostgreSQL 16, `logs/` | Provides durable relational storage (`postgres_data` named volume), disk error logs (`logs/error.logs`), and external network boundaries. |
+
+---
+
+## 📤 External / Outbound Services (Out Services) — Mailing
+
+In clean layered architecture, **Out Services (Outbound / External Services)** represent external systems that the application calls *out to* across network boundaries. Rather than coupling controllers directly to third-party SDKs or SMTP sockets, outbound communication is abstracted behind a dedicated service contract so providers can be swapped or mocked without modifying business logic.
+
+### 1. Mailing Service Architecture (`IMailService` → `MailtrapMailService`)
+
+```text
+  [ Domain Trigger ]          [ Service Contract ]         [ Outbound Adapter ]            [ External Network ]
+  • User Registration    ──►  IMailService            ──►  MailtrapMailService        ──►  sandbox.smtp.mailtrap.io
+  • Admin Role Update         SendEmailAsync(               (System.Net.Mail + TLS)        Port 587 (STARTTLS)
+  • Test Endpoint             SendWelcomeEmailAsync                                   ──►  Mailtrap.io Sandbox Inbox
+    (POST /api/mail/test)     SendRoleUpdatedEmailAsync                                    (safe email capture)
+```
+
+### 2. Automated Mailing Workflows & Triggers
+
+| Trigger Event | Initiating Module | Recipient(s) | Email Purpose & Payload |
+| :--- | :--- | :--- | :--- |
+| **Alumni Registration** | `AuthController` (`POST /auth/register`) | Newly registered user | Branded welcome email confirming Istanbul University Alumni Network membership, department & graduation cohort. |
+| **Password Reset Request** | `AuthController` (`POST /auth/forgot-password`) | Requesting user | Time-limited (30 min), single-use cryptographic reset link (`/auth/reset-password?token=...`) via Mailtrap.io. |
+| **Password Reset / Update** | `AuthController` (`POST /auth/reset-password`, `/profile/update`) | Account owner | Security confirmation email notifying that the account password was updated. |
+| **Admin Role Mutation** | `AdminController` (`POST /admin/users/{id}/role`) | Target user | Audit notification confirming role elevation/change (`alumni`, `student`, `faculty`, `admin`). |
+| **Admin Panel Mail Test** | `AdminController` (`POST /admin/mail/test`) | Custom target email | Interactive form inside `/admin` to send a branded test email via Mailtrap.io and inspect live status. |
+| **API Mailing Health Test** | `Program.cs` (`POST /api/mail/test?to=...`) | Target email | Direct SMTP connectivity verification against Mailtrap.io Sandbox Inbox. |
+
+### 3. Outbound Mailing Configuration (`.env` Secret Boundary)
+
+All outbound Mailtrap.io credentials are isolated from source code (`.env` is strictly `.gitignore`d) and injected via Docker Compose environment variables:
+
+| Environment Variable | Example (`.env.example`) | Description |
+| :--- | :--- | :--- |
+| `MAIL_PROVIDER` | `mailtrap` | Active outbound mail provider adapter (`MailtrapMailService`). |
+| `SMTP_HOST` | `sandbox.smtp.mailtrap.io` | Mailtrap.io Sandbox SMTP relay hostname. |
+| `SMTP_PORT` | `587` | Mailtrap SMTP submission port with STARTTLS enabled. |
+| `SMTP_USER` | `your_mailtrap_username` | Mailtrap Inbox SMTP username (stored only in local `.env`, never committed to Git). |
+| `SMTP_PASSWORD` | `your_mailtrap_password` | Mailtrap Inbox SMTP password (stored only in local `.env`, never committed to Git). |
+| `MAIL_FROM_ADDRESS` | `noreply@alumni.iu.edu.tr` | Institutional sender email address. |
+| `MAIL_FROM_NAME` | `Istanbul Universitesi Mezun Agi` | Display name shown in recipient email clients. |
+
+### 4. GitHub REST API v3 Integration (`IGitHubService` → `GitHubApiService`)
+
+To enrich alumni profiles with verified live technical portfolios, the platform integrates the official [**GitHub REST API v3**](https://docs.github.com/en/rest) as a second outbound service:
+
+```text
+  [ Profile / Directory ]     [ Outbound Contract ]       [ HTTP Adapter ]               [ External API ]
+  • /profile (My Portfolio) ──► IGitHubService        ──► GitHubApiService           ──► https://api.github.com/users/{user}
+  • /users/{id} (Public)        GetUserProfileAsync(       (HttpClient, 6s timeout,      https://api.github.com/users/{user}/repos
+  • GET /api/github/{user}       username)                  optional GITHUB_TOKEN)
+```
+
+* **Live Portfolio Rendering**: Alumni enter their GitHub username in `/profile` (e.g., `NazifeTurk`). The app fetches live avatar, bio, follower/repo stats, and top 5 recently updated public repositories with language and star badges—displayed on both `/profile` and `/users/{id}`.
+* **REST Proxy Endpoint**: `GET /api/github/{username}` exposes normalized JSON portfolio data (also testable in Swagger at `/api/swagger`).
+* **Optional Authentication**: Works out-of-the-box for public GitHub profiles without an API key; supports an optional `GITHUB_TOKEN` in `.env` for elevated rate limits.
+
+### 5. Fault Isolation & Resilience Strategy
+* **Interface Decoupling**: Domain controllers (`AuthController`, `AdminController`, `UserController`) depend only on `IMailService` and `IGitHubService` (`src/services/`), keeping core business logic decoupled from external network providers.
+* **Non-Blocking Failure Handling**: Outbound SMTP and GitHub HTTP calls execute asynchronously (`async`/`await`) inside guarded `try/catch` blocks with strict timeouts. Failures are audited via `FileErrorLogger` (`logs/error.logs`) without crashing primary user flows (registration or profile rendering still succeeds).
+* **Other External / Outbound Dependencies**:
+  * **Google Fonts CDN** (`fonts.googleapis.com`): Delivers the institutional `Inter` typeface with system sans-serif fallback (`-apple-system, BlinkMacSystemFont, sans-serif`).
+  * **Wikimedia Commons Fallback**: Serves as a secondary CDN fallback for the official Istanbul University crest if local `/assets/iu-logo.svg` fails to load.
 
 ---
 
@@ -555,25 +639,32 @@ alumni/
     │   ├── JobPosting.cs           # JobPosting entity (Title max 120, Company, City required)
     │   ├── Application.cs          # N:M Join entity for candidate applications
     │   └── Announcement.cs         # Announcement entity & DTOs
-    ├── services/                   # ⚙️ Service & Interface Layer
+    ├── services/                   # ⚙️ Service, Business Logic & Outbound Layer
     │   ├── IUserService.cs / DbUserService.cs         # Database-backed user management
     │   ├── IJobPostingService.cs / DbJobPostingService.cs # Database-backed job postings
     │   ├── IAnnouncementService.cs / DbAnnouncementService.cs # Announcement management
-    │   └── FileErrorLogger.cs      # Disk logging service writing to logs/error.logs
-    ├── middlewares/                # 🛡️ Enterprise Request Pipeline Bouncers
+    │   ├── FileErrorLogger.cs      # Disk logging service writing to logs/error.logs
+    │   ├── IMailService.cs / MailtrapMailService.cs # Outbound Mailtrap.io SMTP Mailing Service
+    │   └── IGitHubService.cs / GitHubApiService.cs  # Outbound GitHub REST API v3 Portfolio Service
+    ├── middlewares/                # 🛡️ Enterprise Request Pipeline & Auth Middlewares
     │   ├── RequestLoggingMiddleware.cs     # Single-line console benchmark logging
+    │   ├── AuthSessionMiddleware.cs        # Session cookie unpacking & RBAC context
     │   ├── NotFoundGuardianMiddleware.cs   # 404 Guardian with reason & HTML passthrough
     │   └── ServerErrorGuardianMiddleware.cs# 5xx Guardian crash shield with traceId
-    ├── Controllers/                # 🎮 Controller Layer (MVC & API)
+    ├── controllers/                # 🎮 Controller Layer (MVC & API)
+    │   ├── AuthController.cs       # Register, Login, Logout & User Profile (/auth/*, /profile)
+    │   ├── AdminController.cs      # Role-protected Admin Control Panel (/admin)
     │   ├── UserController.cs / ApiUserController.cs       # View & API Controllers for Users
     │   ├── JobPostingController.cs / ApiJobPostingController.cs # View & API for Jobs
     │   └── AnnouncementController.cs / ApiAnnouncementController.cs # Announcements
     ├── routes/                     # Modular Routing Handlers (Week 02, 03 & 04)
-    │   ├── BasicRoutes.cs          # Whiteboard routes: /ok, /hello, /sum, /home, /about, /404
+    │   ├── BasicRoutes.cs          # Whiteboard routes: /ok, /hello, /sum, /home, /about, /404, /api/auth/me
     │   ├── UserApiRoutes.cs        # Health check diagnostics (/api/health)
     │   └── AlumniApiRoutes.cs      # Slide D REST resources: /api/alumni
-    ├── views/                      # 🎨 Static & Generic HTML Views
-    │   └── 404.html                # Branded responsive generic 404 error page
+    ├── views/                      # 🎨 Presentation Layer (HTML Views & Institutional Assets)
+    │   ├── home.html               # Branded portal home (Inter, #FAF9F6, #004225, dynamic nav)
+    │   ├── 404.html                # Branded responsive generic 404 error page
+    │   └── assets/                 # Official IU crest & Beyazıt gate silhouette SVGs
     └── Data/                       # 🗄️ Relational Persistence & Factory Seeding
         ├── AlumniDbContext.cs      # Entity Framework Core DbContext
         ├── DatabaseSeeder.cs       # PostgreSQL seeder & identity sequence reset

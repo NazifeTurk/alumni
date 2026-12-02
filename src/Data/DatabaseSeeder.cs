@@ -9,6 +9,22 @@ public static class DatabaseSeeder
 {
     public static void Seed(AlumniDbContext context)
     {
+        // 0. Ensure auth & password reset columns exist on pre-existing PostgreSQL volumes
+        try
+        {
+            context.Database.ExecuteSqlRaw("""
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS "PasswordHash" varchar(256) NOT NULL DEFAULT '';
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS "Department" varchar(150) NOT NULL DEFAULT '';
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS "GitHubUsername" varchar(100) NOT NULL DEFAULT '';
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS "PasswordResetToken" varchar(128);
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS "PasswordResetTokenExpiresAt" timestamptz;
+                """);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[DatabaseSeeder] Column check notice: {ex.Message}");
+        }
+
         // 1. Ensure admin account exists with correct password hash
         var adminEmail = "admin@iu.edu.tr";
         var adminUser = context.Users.FirstOrDefault(u => u.Email == adminEmail);
@@ -19,6 +35,7 @@ public static class DatabaseSeeder
                 Name = "Antigravity Admin",
                 Email = adminEmail,
                 Department = "Sistem Yönetimi",
+                GitHubUsername = "NazifeTurk",
                 GraduationYear = 2020,
                 Role = "admin",
                 PasswordHash = AuthController.HashPassword("admin1453"),
@@ -27,13 +44,26 @@ public static class DatabaseSeeder
             context.SaveChanges();
             Console.WriteLine("[DatabaseSeeder] Admin user created: admin@iu.edu.tr / admin1453");
         }
-        else if (adminUser.PasswordHash.StartsWith("$2a$") || string.IsNullOrEmpty(adminUser.PasswordHash))
+        else
         {
-            adminUser.Role = "admin";
-            adminUser.PasswordHash = AuthController.HashPassword("admin1453");
-            adminUser.UpdatedAt = DateTime.UtcNow;
-            context.SaveChanges();
-            Console.WriteLine("[DatabaseSeeder] Admin password hash updated.");
+            bool changed = false;
+            if (adminUser.PasswordHash.StartsWith("$2a$") || string.IsNullOrEmpty(adminUser.PasswordHash))
+            {
+                adminUser.Role = "admin";
+                adminUser.PasswordHash = AuthController.HashPassword("admin1453");
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(adminUser.GitHubUsername))
+            {
+                adminUser.GitHubUsername = "NazifeTurk";
+                changed = true;
+            }
+            if (changed)
+            {
+                adminUser.UpdatedAt = DateTime.UtcNow;
+                context.SaveChanges();
+                Console.WriteLine("[DatabaseSeeder] Admin profile/credentials updated.");
+            }
         }
 
         // 2. Seed default alumni users (fix placeholder hashes)

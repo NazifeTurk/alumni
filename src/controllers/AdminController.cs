@@ -1,5 +1,6 @@
 using Alumni.Data;
 using Alumni.Models;
+using Alumni.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -9,10 +10,12 @@ namespace Alumni.Controllers;
 public class AdminController : Controller
 {
     private readonly AlumniDbContext _db;
+    private readonly IMailService _mailService;
 
-    public AdminController(AlumniDbContext db)
+    public AdminController(AlumniDbContext db, IMailService mailService)
     {
         _db = db;
+        _mailService = mailService;
     }
 
     // ─── Shared helpers ────────────────────────────────────────────────────────
@@ -121,6 +124,12 @@ public class AdminController : Controller
         .page-header h1 { font-size: 1.5rem; font-weight: 800; color: var(--green); }
         .page-header p { font-size: 0.88rem; color: var(--muted); margin-top: 0.3rem; }
         select.role-select { padding: 0.3rem 0.5rem; border: 1px solid var(--hairline); border-radius: var(--radius-pill); font-family: inherit; font-size: 0.82rem; background: var(--canvas); color: var(--text); cursor: pointer; }
+        .mail-card { background: var(--card); border: 1px solid var(--hairline); border-radius: var(--radius-card); padding: 1.5rem; margin-bottom: 2rem; }
+        .mail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+        .mail-field label { display: block; font-size: 0.78rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 0.35rem; }
+        .mail-input, .mail-textarea { width: 100%; padding: 0.6rem 0.85rem; border: 1px solid var(--hairline); border-radius: var(--radius-card); font-family: inherit; font-size: 0.88rem; color: var(--text); background: var(--canvas); outline: none; transition: border-color 0.15s; }
+        .mail-input:focus, .mail-textarea:focus { border-color: var(--green); background: var(--card); }
+        .mail-textarea { min-height: 84px; resize: vertical; }
     """;
 
     private string AdminShell(string title, string body)
@@ -150,7 +159,7 @@ public class AdminController : Controller
 
     // ─── GET /admin ────────────────────────────────────────────────────────────
     [HttpGet("")]
-    public async Task<IActionResult> Index([FromQuery] string? msg)
+    public async Task<IActionResult> Index([FromQuery] string? msg, [FromQuery] string? error)
     {
         if (!IsAdmin(out var err))
             return err == "auth" ? Redirect("/auth/login?returnUrl=/admin") : Redirect("/?error=forbidden");
@@ -163,9 +172,12 @@ public class AdminController : Controller
         var adminCount = users.Count(u => u.Role == "admin");
         var alumniCount = users.Count(u => u.Role == "alumni");
 
-        var alertHtml = msg != null
+        var alertHtml = (msg != null
             ? $"""<div class="alert alert-success">✓ {System.Net.WebUtility.HtmlEncode(msg)}</div>"""
-            : "";
+            : "")
+            + (error != null
+            ? $"""<div class="alert alert-error">⚠️ {System.Net.WebUtility.HtmlEncode(error)}</div>"""
+            : "");
 
         var userRows = string.Join("\n", users.Select(u =>
         {
@@ -242,6 +254,34 @@ public class AdminController : Controller
                 </div>
               </div>
 
+              <!-- Mailtrap.io Mail Test Card -->
+              <div class="section-header">
+                <span class="section-title">📧 Mailtrap.io E-posta Testi (Outbound Service)</span>
+                <span class="badge badge-admin">SMTP · Port 587</span>
+              </div>
+              <div class="mail-card">
+                <form method="POST" action="/admin/mail/test">
+                  <div class="mail-grid">
+                    <div class="mail-field">
+                      <label for="toEmail">Alıcı E-posta</label>
+                      <input id="toEmail" name="toEmail" type="email" class="mail-input" value="nazife.turk@ogr.iu.edu.tr" placeholder="ornek@ogr.iu.edu.tr" required>
+                    </div>
+                    <div class="mail-field">
+                      <label for="subject">Konu</label>
+                      <input id="subject" name="subject" type="text" class="mail-input" value="İstanbul Üniversitesi Mezun Ağı — Admin Test Maili" required>
+                    </div>
+                  </div>
+                  <div class="mail-field" style="margin-bottom:1rem;">
+                    <label for="message">Mesaj İçeriği</label>
+                    <textarea id="message" name="message" class="mail-textarea" required>Bu test e-postası İstanbul Üniversitesi Mezun Takip Sistemi Admin Paneli üzerinden Mailtrap.io SMTP servisi aracılığıyla gönderilmiştir.</textarea>
+                  </div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;">
+                    <span style="font-size:0.8rem;color:var(--muted);">Gönderici: <strong>sandbox.smtp.mailtrap.io:587</strong></span>
+                    <button type="submit" class="btn btn-primary">📤 Test Maili Gönder</button>
+                  </div>
+                </form>
+              </div>
+
               <!-- Users Table -->
               <div class="section-header">
                 <span class="section-title">👥 Kullanıcı Yönetimi</span>
@@ -293,6 +333,7 @@ public class AdminController : Controller
             user.Role = role;
             user.UpdatedAt = DateTime.UtcNow;
             await _db.SaveChangesAsync();
+            await _mailService.SendRoleUpdatedEmailAsync(user.Email, user.Name, user.Role);
         }
 
         return Redirect("/admin?msg=Kullanıcı+rolü+güncellendi.");
@@ -317,5 +358,52 @@ public class AdminController : Controller
         }
 
         return Redirect("/admin?msg=Kullanıcı+silindi.");
+    }
+
+    // ─── POST /admin/mail/test ─────────────────────────────────────────────────
+    [HttpPost("mail/test")]
+    public async Task<IActionResult> SendTestMail(
+        [FromForm] string toEmail,
+        [FromForm] string subject,
+        [FromForm] string message)
+    {
+        if (!IsAdmin(out var err))
+            return err == "auth" ? Redirect("/auth/login?returnUrl=/admin") : Redirect("/");
+
+        if (string.IsNullOrWhiteSpace(toEmail) || string.IsNullOrWhiteSpace(subject))
+            return Redirect("/admin?error=" + Uri.EscapeDataString("Alıcı e-posta ve konu alanları zorunludur."));
+
+        var safeSubject = System.Net.WebUtility.HtmlEncode(subject.Trim());
+        var safeMessage = System.Net.WebUtility.HtmlEncode(message ?? string.Empty).Replace("\n", "<br>");
+        var adminName = System.Net.WebUtility.HtmlEncode(HttpContext.Session.GetString("UserName") ?? "Admin");
+
+        var htmlBody = $$"""
+            <!DOCTYPE html>
+            <html lang="tr">
+            <body style="margin:0;padding:24px;background-color:#FAF9F6;font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#1C2920;">
+              <div style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #E2DFD6;border-radius:4px;overflow:hidden;">
+                <div style="background:#004225;padding:22px 26px;color:#FFFFFF;">
+                  <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.85;">İstanbul Üniversitesi &bull; Admin Panel Mail Testi</div>
+                  <h1 style="margin:6px 0 0;font-size:20px;font-weight:700;">{{safeSubject}}</h1>
+                </div>
+                <div style="padding:26px;">
+                  <p style="margin:0 0 16px;font-size:14px;line-height:1.7;color:#1C2920;">{{safeMessage}}</p>
+                  <div style="background:#F5F4EE;border:1px solid #E2DFD6;border-radius:4px;padding:12px 16px;font-size:12px;color:#55685C;">
+                    <div><strong>Gönderen Yönetici:</strong> {{adminName}}</div>
+                    <div><strong>Gönderim Zamanı (UTC):</strong> {{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}}</div>
+                    <div><strong>Sağlayıcı:</strong> Mailtrap.io Sandbox SMTP (Port 587)</div>
+                  </div>
+                </div>
+              </div>
+            </body>
+            </html>
+            """;
+
+        var sent = await _mailService.SendEmailAsync(toEmail.Trim(), subject.Trim(), htmlBody);
+
+        if (sent)
+            return Redirect("/admin?msg=" + Uri.EscapeDataString($"Test maili başarıyla gönderildi: {toEmail.Trim()} (Mailtrap.io)"));
+
+        return Redirect("/admin?error=" + Uri.EscapeDataString("Test maili gönderilemedi. Lütfen .env içindeki Mailtrap SMTP ayarlarını ve logs/error.logs dosyasını kontrol edin."));
     }
 }
